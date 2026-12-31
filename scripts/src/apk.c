@@ -174,7 +174,7 @@ int cmd_patch_apk(const char *src, const char *dst, int aosp_uv) {
 
     /* Tier 1: Exact OOS16/OS3 ported MiuiCamera full patch */
     int total_edits = 0, meth_edits = 0, dex_patched = 0;
-    int max_dex_num = 1, has_smoother_dex = 0, smoother_hooked = 0;
+    int max_dex_num = 1, has_smoother_dex = 0, smoother_hooked = 0, already_patched = 0;
     for (size_t pos = cd_off; zip_next_cd_entry(buf, sz, cd_end, pos, &ze); pos = ze.next_pos) {
         if (!ze.is_stored_dex) continue;
         int dnum = parse_classes_dex_num(ze.nm, ze.nlen);
@@ -182,6 +182,11 @@ int cmd_patch_apk(const char *src, const char *dst, int aosp_uv) {
         uint8_t *dex = buf + ze.doff;
         if (ze.csz == sizeof(ZOOM_SMOOTHER_DEX) && memcmp(dex, ZOOM_SMOOTHER_DEX, 32) == 0) {
             has_smoother_dex = 1;
+            already_patched = 1;
+        }
+        if (find_bytes(dex, ze.csz, (const uint8_t *)"LZoomManager;", 13, 0) != (size_t)-1 ||
+            find_bytes(dex, ze.csz, RULE_BLOB + DEX_A0_TRAMPOLINE_OFF, 20, 0) != (size_t)-1) {
+            already_patched = 1;
         }
         int pe = apply_pat_rules(dex, ze.csz, DEX_PAT_RULES, ARRAY_LEN(DEX_PAT_RULES));
         int me = apply_dex_meth_rules(dex, ze.csz);
@@ -218,8 +223,9 @@ int cmd_patch_apk(const char *src, const char *dst, int aosp_uv) {
         }
     }
 
-    /* Tier 2 fallback: ProGuard-independent dynamic string/API-anchored patch */
-    if (total_edits < 20 || meth_edits < 2) {
+    /* Tier 2 fallback: ProGuard-independent dynamic string/API-anchored patch.
+     * Skip when source APK is already module-patched (e.g. upgrading while old module is mounted). */
+    if ((total_edits < 20 || meth_edits < 2) && !already_patched) {
         free_buf(buf, sz + 4096);
         buf = read_file_all(src, &sz);
         if (!buf) { xputs(2, "ERR: cannot re-read APK\n"); return 1; }

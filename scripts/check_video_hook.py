@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Self-check: VideoModule.stopVideoRecording hook stays in the logging block and repairs old prologues."""
-import os
 import pathlib
+import re
 import struct
 import subprocess
 import tempfile
+import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SRC = ROOT / "scripts" / "src"
@@ -120,7 +121,9 @@ def main():
         driver.write_text(
             '#include "patcher.h"\n'
             "#include <stdio.h>\n"
+            "#include <string.h>\n"
             "int main(int argc, char **argv) {\n"
+            "  if (argc >= 4 && strcmp(argv[1], \"apk\") == 0) return cmd_patch_apk(argv[2], argv[3], 0);\n"
             "  size_t sz = 0; int hooked = 0;\n"
             "  uint8_t *b = read_file_all(argv[1], &sz);\n"
             "  if (!b) return 2;\n"
@@ -159,6 +162,31 @@ def main():
         check(stock, base, old=False)
         old, base = build_dex(True)
         check(old, base, old=True)
+
+        # Upgrading over an already module-patched APK must re-patch, not fall back to SKIP.
+        hdr = (SRC / "zoom_smoother_dex.h").read_text()
+        first32 = bytes(int(x, 16) for x in re.findall(r"0x[0-9A-Fa-f]{2}", hdr.split("};", 1)[0])[:32])
+        marker_len = int(re.search(r"ZOOM_SMOOTHER_DEX_LEN\s*=\s*(\d+)", hdr).group(1))
+        marker = first32 + b"\0" * (marker_len - len(first32))
+
+        def run_apk(with_marker):
+            src_apk, dst_apk = tmp / "in.apk", tmp / "out.apk"
+            dst_apk.unlink(missing_ok=True)
+            with zipfile.ZipFile(src_apk, "w", compression=zipfile.ZIP_STORED) as zf:
+                zf.writestr("classes2.dex", old)
+                if with_marker:
+                    zf.writestr("classes99.dex", marker)
+            r = subprocess.run([str(exe), "apk", str(src_apk), str(dst_apk)], capture_output=True, text=True)
+            return r.returncode, dst_apk
+
+        rc, out = run_apk(True)
+        assert rc == 0 and out.exists(), f"already-patched APK rejected: rc={rc}"
+        with zipfile.ZipFile(out) as zf:
+            patched = zf.read("classes2.dex")
+        assert patched[base + 6:base + 10] == bytes([0x62, 0x02, 0x00, 0x00]), "APK prologue not repaired"
+        assert patched[base + 0xF6:base + 0xFA] == bytes.fromhex("380b2b00"), "APK hook not applied"
+        rc, _ = run_apk(False)
+        assert rc == 3, f"incompatible APK must still be rejected, got rc={rc}"
     print("[OK] VideoModule stopVideoRecording hook self-check passed")
 
 
