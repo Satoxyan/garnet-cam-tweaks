@@ -14,8 +14,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Self-check mount layout
-        run: python3 scripts/check_mount_layout.py
+      - name: Self-check mount layout and video hook
+        run: |
+          python3 scripts/check_mount_layout.py
+          python3 scripts/check_video_hook.py
 
       - name: Build module ZIP
         run: python3 scripts/build.py

@@ -15,6 +15,7 @@ int apply_video_flip_patches(uint8_t *dex, size_t dlen, int *out_zm_hooked) {
     uint32_t sid_cpk = (tid_fba != 0xFFFFFFFFu) ? dex_find_str_id(dex, dlen, &dv, "onClick: v9_camera_picker") : 0xFFFFFFFFu;
     uint32_t sid_zm = 0xFFFFFFFFu, sid_b = 0xFFFFFFFFu, sid_c = 0xFFFFFFFFu, sid_d = 0xFFFFFFFFu;
     uint32_t mid_stop_vid = 0xFFFFFFFFu, sid_on_inact = 0xFFFFFFFFu, sid_rel_rec = 0xFFFFFFFFu, sid_rel_surf = 0xFFFFFFFFu;
+    uint32_t sid_recstop = 0xFFFFFFFFu, fid_b_single = 0xFFFFFFFFu;
     uint32_t tid_rc = 0xFFFFFFFFu, tid_rt = 0xFFFFFFFFu, fid_rc_f = 0xFFFFFFFFu, fid_rt_f = 0xFFFFFFFFu;
     DexReflIds rf;
     int can_vm = 0;
@@ -30,6 +31,14 @@ int apply_video_flip_patches(uint8_t *dex, size_t dlen, int *out_zm_hooked) {
         sid_on_inact = dex_find_str_id(dex, dlen, &dv, "onInactive: ");
         sid_rel_rec  = dex_find_str_id(dex, dlen, &dv, "releaseRecorder");
         sid_rel_surf = dex_find_str_id(dex, dlen, &dv, "releaseRecordSurface: ");
+        sid_recstop  = dex_find_str_id(dex, dlen, &dv, "RECORDING_STOP");
+        uint32_t tid_b = dex_find_type_id(dex, dlen, &dv, "LG7/b;");
+        uint32_t tid_bb = dex_find_type_id(dex, dlen, &dv, "LG7/b$b;");
+        if (tid_b != 0xFFFFFFFFu && tid_bb != 0xFFFFFFFFu) {
+            uint32_t bt = 0xFFFFFFFFu;
+            uint32_t bf = dex_find_field_id(dex, dlen, &dv, tid_bb, "a", &bt);
+            if (bf < 0x10000u && bt == tid_b) fid_b_single = bf;
+        }
         uint32_t tid_z = dex_find_type_id(dex, dlen, &dv, "Z");
         if (dex_find_field_id(dex, dlen, &dv, tid_vm, "mRecorderController", &tid_rc) < 0x10000u && tid_rc < 0x10000u) {
             fid_rc_f = dex_find_field_id(dex, dlen, &dv, tid_rc, "f", &tid_rt);
@@ -154,31 +163,39 @@ int apply_video_flip_patches(uint8_t *dex, size_t dlen, int *out_zm_hooked) {
                 if (mnl == 18 && memcmp(mn, "stopVideoRecording", 18) == 0 &&
                     dex_meth_shorty_eq(dex, dlen, &dv, m.midx, "ZZ") && m.ins == 2 && m.regs >= 8) {
                     uint16_t v_this = m.regs - 2, v_rel = m.regs - 1;
-                    size_t bs = 0, be = 0;
-                    if (code[0] == 0x12 && code[2] == 0x13 && code[6] == 0x54) bs = 6;
-                    else if (code[0] == 0x54) bs = 0;
-                    if (bs == 0 || bs == 6) {
-                        size_t scan = bs;
-                        while (scan < clen && scan < 120) {
-                            size_t st = dex_insn_step(code, clen, scan);
-                            if (!st) break;
-                            if (scan >= bs + 56 && st == 6 && code[scan] == 0x71 && code[scan + 1] == 0x00) {
-                                be = scan; break;
-                            }
-                            scan += st;
-                        }
-                    }
-                    if (be >= bs + 56 && v_rel < 16 &&
-                        !dex_branch_inside(code, clen, bs, be) &&
-                        !dex_range_in_try(dex, dlen, m.coff, m.tries, clen, bs, be)) {
-                        uint8_t r0 = (bs == 6) ? 2 : 0;
-                        code[bs] = 0x38; code[bs + 1] = (uint8_t)v_rel;
-                        code[bs + 2] = 0x1c; code[bs + 3] = 0x00;
-                        size_t w = write_zm_call1_3reg(code + bs + 4, v_this, r0, (uint8_t)(r0 + 1), (uint8_t)(r0 + 2),
-                                                       (uint16_t)sid_zm, (uint16_t)sid_b, &rf);
-                        memset(code + bs + 4 + w, 0, be - (bs + 4 + w));
+                    /* Repair <= v3.1.1 prologue overwrite that clobbered v2 (LG7/b singleton). */
+                    if (m.regs == 12 && clen >= 98 && fid_b_single < 0x10000u &&
+                        code[0] == 0x12 && code[2] == 0x13 &&
+                        code[6] == 0x38 && code[7] == (uint8_t)v_rel &&
+                        code[8] == 0x1c && code[9] == 0x00 &&
+                        code[10] == 0x1a && code[11] == 0x02 && rd16(code + 12) == (uint16_t)sid_zm &&
+                        code[14] == 0x71 && code[15] == 0x10) {
+                        code[6] = 0x62; code[7] = 0x02;
+                        wr16(code + 8, (uint16_t)fid_b_single);
+                        memset(code + 10, 0, 98 - 10);
                         edits++;
-                        if (out_zm_hooked) *out_zm_hooked = 1;
+                    }
+                    /* Hook inside the stock logging block before "RECORDING_STOP" (0x7b..0xa5).
+                     * Uses dead scratch v5/v7/v8 and leaves v2 (LG7/b), v10 (this), v11 (fromRelease) intact. */
+                    size_t pos_cs = 0;
+                    if (sid_recstop != 0xFFFFFFFFu && m.regs == 12 && v_rel < 16 &&
+                        dex_code_has_str(code, clen, sid_recstop, &pos_cs) &&
+                        pos_cs >= 86 && pos_cs - 86 + 12 <= clen) {
+                        size_t bs = pos_cs - 86;
+                        static const uint8_t sig[12] = {
+                            0x71, 0x00, 0x21, 0x34, 0x00, 0x00, 0x0c, 0x05, 0x52, 0x57, 0x52, 0x9f
+                        };
+                        if (memcmp(code + bs, sig, sizeof(sig)) == 0 &&
+                            !dex_branch_inside(code, clen, bs, pos_cs) &&
+                            !dex_range_in_try(dex, dlen, m.coff, m.tries, clen, bs, pos_cs)) {
+                            code[bs] = 0x38; code[bs + 1] = (uint8_t)v_rel;
+                            wr16(code + bs + 2, (uint16_t)((pos_cs - bs) / 2));
+                            size_t w = write_zm_call1_3reg(code + bs + 4, v_this, 5, 7, 8,
+                                                           (uint16_t)sid_zm, (uint16_t)sid_b, &rf);
+                            memset(code + bs + 4 + w, 0, pos_cs - (bs + 4 + w));
+                            edits++;
+                            if (out_zm_hooked) *out_zm_hooked = 1;
+                        }
                     }
                 }
                 /* 4. VideoModule.startRecordSession:()V -> ZoomManager.c(this) */
