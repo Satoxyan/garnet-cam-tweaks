@@ -35,6 +35,35 @@ is_mounted() {
 NEED_RESTART=0
 REBOOT_REQUIRED=0
 
+HM=""
+for p in /data/adb/modules/hybrid_mount/hybrid-mount /data/adb/modules/hybrid-mount/hybrid-mount; do
+  if [ -x "$p" ]; then
+    HM="$p"
+    break
+  fi
+done
+
+# Deferred files are staged after the metamodule scan already ran; activate them now
+# via Hybrid Mount VFS (or a transient bind-mount fallback) so no second reboot is needed.
+activate_staged_path() {
+  local VIRTUAL="$1" REAL="$2"
+  [ -f "$REAL" ] || return 1
+  if [ -n "$HM" ] && "$HM" vfs rule add "$VIRTUAL" "$REAL" >> "$LOG" 2>&1; then
+    echo "[VFS] $VIRTUAL -> $REAL" >> "$LOG"
+    return 0
+  fi
+  if is_mounted "$VIRTUAL"; then
+    echo "[MOUNT] $VIRTUAL already active" >> "$LOG"
+    return 0
+  fi
+  if mount -o bind "$REAL" "$VIRTUAL" 2>/dev/null; then
+    echo "[MOUNT] $VIRTUAL (upgrade fallback)" >> "$LOG"
+    return 0
+  fi
+  echo "[ERR] failed to activate $VIRTUAL" >> "$LOG"
+  return 1
+}
+
 # 1. Dynamic camera privapp & aux props (preserve ROM entries, enforce <= 91 chars PROP_VALUE_MAX)
 ensure_cam_prop() {
   local PROP="$1" FALLBACK="$2" CUR NEW
@@ -101,6 +130,11 @@ if [ -f "$MODDIR/.defer_vendor" ]; then
       CTX="$(get_ctx "$SRC")"
       [ -n "$CTX" ] && chcon "$CTX" "$DST" 2>/dev/null || true
       echo "[STAGE] $DST (ctx=${CTX:-default})" >> "$LOG"
+      if activate_staged_path "/vendor/$REL" "$DST"; then
+        NEED_RESTART=1
+      else
+        REBOOT_REQUIRED=1
+      fi
     else
       rm -f "$TMP" "$DST"
     fi
@@ -131,7 +165,6 @@ if [ -f "$MODDIR/.defer_vendor" ]; then
   done
 
   rm -f "$MODDIR/.defer_vendor"
-  REBOOT_REQUIRED=1
 fi
 
 if [ "$NEED_RESTART" = "1" ]; then
@@ -159,14 +192,6 @@ if [ ! -d /my_product ] && [ ! -d /mi_ext ] && [ ! -f /system_ext/lib64/libcsext
 fi
 
 CAM_APK="$(pm path com.android.camera 2>/dev/null | head -n 1 | sed 's/^package://')"
-
-HM=""
-for p in /data/adb/modules/hybrid_mount/hybrid-mount /data/adb/modules/hybrid-mount/hybrid-mount; do
-  if [ -x "$p" ]; then
-    HM="$p"
-    break
-  fi
-done
 
 apk_stage_path() {
   case "$1" in
@@ -204,9 +229,19 @@ if [ -f "$MODDIR/.defer_apk" ] && [ -n "$CAM_APK" ] && [ -f "$CAM_APK" ]; then
   APK_STAGE="$(apk_stage_path "$CAM_APK")"
   if [ -n "$APK_STAGE" ] && stage_apk_file "$CAM_APK" "$APK_STAGE"; then
     echo "[STAGE] $APK_STAGE" >> "$LOG"
+    if activate_staged_path "$CAM_APK" "$APK_STAGE"; then
+      CAM_DIR="$(dirname "$CAM_APK")"
+      if [ -n "$HM" ] && [ -d "$CAM_DIR/oat/arm64" ]; then
+        "$HM" vfs rule add --opaque "$CAM_DIR/oat/arm64" >> "$LOG" 2>&1 || true
+      fi
+      rm -f /data/dalvik-cache/arm64/*MiuiCamera* /data/dalvik-cache/arm64/*com.android.camera* 2>/dev/null || true
+      rm -rf /data/misc/profiles/cur/0/com.android.camera /data/misc/profiles/ref/com.android.camera 2>/dev/null || true
+      am force-stop com.android.camera 2>/dev/null || true
+    else
+      REBOOT_REQUIRED=1
+    fi
   fi
   rm -f "$MODDIR/.defer_apk"
-  REBOOT_REQUIRED=1
 fi
 
 case "$CAM_APK" in

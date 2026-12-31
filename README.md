@@ -75,7 +75,7 @@ This module unlocks **dozens of hidden flagship camera, video, photo, audio, and
 3. Flash in Magisk / KernelSU / APatch and reboot.
    - Patched vendor files are staged under standard `system/vendor/` and mounted by your metamodule backend (OverlayFS / MagicMount / VFS).
    - Camera APK on a system partition is staged in the matching standard partition tree. A `/data/app` camera APK uses Hybrid Mount VFS when available; otherwise the APK/OAT paths fall back to post-boot bind mounts. Vendor files never use manual bind mounts.
-   - Upgrading from the old bind-mount build requires one extra reboot so vendor files can be re-staged from clean stock.
+   - When updating from a previous build, vendor files are re-staged from clean stock after the first reboot and activated immediately (Hybrid Mount VFS, with transient bind fallback), so no second reboot is needed.
 4. *(Optional)* Add the **Garnet Torch** tile via Control Center → Edit tiles to access smooth `10–250 mA` flashlight brightness control.
 5. *(Optional)* Toggle 200Hz embedded Gyroflow logging live without rebooting: `setprop persist.garnet.gyrolog 0` (or `1`); also write `.gcsv` sidecars with `setprop persist.garnet.gyrolog.gcsv 1`.
 

@@ -17,10 +17,14 @@ service = SCRIPTS[1].read_text(encoding="utf-8")
 assert "mount -o bind" not in customize, "customize.sh must not bind-mount"
 assert "$MODPATH/system/vendor" in customize
 assert "vfs rule add" in service
-# Only the /data APK fallback may bind-mount; vendor files must stay on standard layout.
+assert service.index('HM=""') < service.index('.defer_vendor'), "HM detection must precede deferred staging"
+assert 'activate_staged_path "/vendor/$REL" "$DST"' in service
+assert 'activate_staged_path "$CAM_APK" "$APK_STAGE"' in service
+# Vendor/APK files stay on standard layout; only deferred upgrade activation may bind-mount as fallback.
 for line in service.splitlines():
     if "mount -o bind" in line:
-        assert "$CAM_APK" in line or "$CAM_DIR/oat/arm64" in line, f"unexpected bind mount: {line.strip()}"
+        assert any(s in line for s in ("$CAM_APK", "$CAM_DIR/oat/arm64", '"$REAL" "$VIRTUAL"')), \
+            f"unexpected bind mount: {line.strip()}"
 
 CASES = [
     ("/system/priv-app/Cam/Cam.apk", "/mod/system/priv-app/Cam/Cam.apk"),
