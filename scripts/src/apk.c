@@ -192,6 +192,7 @@ int cmd_patch_apk(const char *src, const char *dst, int aosp_uv) {
         int me = apply_dex_meth_rules(dex, ze.csz);
         int se = apply_sat_uw_ldc_bypass(dex, ze.csz);
         int oe = apply_sat_ois_zoom_fix(dex, ze.csz);
+        int vz = apply_video_zoom_switch_patch(dex, ze.csz);
         int re = apply_raw_log_patches(dex, ze.csz, &smoother_hooked);
         int og = apply_opengate_patches(dex, ze.csz, &smoother_hooked);
         int br = apply_bitrate_and_24fps_patches(dex, ze.csz);
@@ -211,7 +212,7 @@ int cmd_patch_apk(const char *src, const char *dst, int aosp_uv) {
         fz += apply_audio_source_hook(dex, ze.csz, &smoother_hooked);
         fz += apply_flash_torch_hook(dex, ze.csz, &smoother_hooked);
         fz += apply_lut_import_fix(dex, ze.csz, &smoother_hooked);
-        int e = pe + me + se + oe + re + og + br + vf + zx + fz;
+        int e = pe + me + se + oe + vz + re + og + br + vf + zx + fz;
         if (find_bytes(dex, ze.csz, RULE_BLOB + DEX_A0_TRAMPOLINE_OFF, 20, 0) != (size_t)-1) {
             smoother_hooked = 1;
         }

@@ -122,6 +122,57 @@ int apply_sat_ois_zoom_fix(uint8_t *dex, size_t dlen) {
     return edits;
 }
 
+/* Video: route zoom-out below 1.0x through the same seamless zoom gates as zoom-in.
+ * Without this, f6(FFI)Z takes if-ltz new<1.0 -> invoke-super W5.j.f6, whose lens-switch
+ * handling calls M6 -> module reload blur animation instead of the normal seamless path. */
+int apply_video_zoom_switch_patch(uint8_t *dex, size_t dlen) {
+    DexView dv;
+    if (!dex_parse_view(dex, dlen, &dv)) return 0;
+    uint32_t tid_cls = dex_find_type_id(dex, dlen, &dv, "LX5/I;");
+    uint32_t tid_sup = dex_find_type_id(dex, dlen, &dv, "LW5/j;");
+    uint32_t mid_cls = dex_find_meth_id_shorty(dex, dlen, &dv, "LX5/I;", "f6", "ZFFI");
+    uint32_t mid_sup = dex_find_meth_id_shorty(dex, dlen, &dv, "LW5/j;", "f6", "ZFFI");
+    if (tid_cls == 0xFFFFFFFFu || tid_sup == 0xFFFFFFFFu ||
+        mid_cls == 0xFFFFFFFFu || mid_sup == 0xFFFFFFFFu) return 0;
+
+    int edits = 0;
+    for (uint32_t ci = 0; ci < dv.cls_sz; ci++) {
+        size_t co = (size_t)dv.cls_off + (size_t)ci * 32;
+        if (co + 32 > dlen) break;
+        if (rd32(dex + co) != tid_cls) continue;
+        if (rd32(dex + co + 8) != tid_sup) return 0;
+        DexMethodIter it;
+        DexMethod m;
+        dex_iter_init_cls(&it, dex, dlen, &dv, ci);
+        while (dex_iter_next(&it, &m)) {
+            if (m.midx != mid_cls || m.tries != 0 || m.ins != 4 || m.regs < 4) continue;
+            uint8_t newreg = (uint8_t)(m.regs - 2);
+            for (size_t j = 0; j + 16 <= m.clen; ) {
+                size_t st = dex_insn_step(m.code, m.clen, j);
+                if (!st) break;
+                if (st == 4 && m.code[j] == 0x15 && m.code[j + 2] == 0x80 && m.code[j + 3] == 0x3f) {
+                    uint8_t vr = m.code[j + 1];
+                    if (m.code[j + 4] == 0x2e && m.code[j + 5] == vr &&
+                        m.code[j + 6] == newreg && m.code[j + 7] == vr &&
+                        m.code[j + 8] == 0x3a && m.code[j + 9] == vr) {
+                        int32_t tgt = (int32_t)(j + 8) + (int32_t)(int16_t)rd16(m.code + j + 10) * 2;
+                        if (tgt > (int32_t)(j + 12) && tgt + 6 <= (int32_t)m.clen &&
+                            m.code[tgt] == 0x6f && (m.code[tgt + 1] >> 4) == 4 &&
+                            rd16(m.code + tgt + 2) == mid_sup) {
+                            memset(m.code + j + 8, 0, 4);
+                            edits++;
+                            break;
+                        }
+                    }
+                }
+                j += st;
+            }
+        }
+        break;
+    }
+    return edits;
+}
+
 /* ProGuard-independent dynamic DEX patcher (HyperOS 4, Universal Leica & native MiuiCam). */
 int apply_dex_dynamic(uint8_t *dex, size_t dlen, int *out_sat_anchors, int *out_smoother_hooked) {
     DexView dv;
@@ -399,6 +450,7 @@ int apply_dex_dynamic(uint8_t *dex, size_t dlen, int *out_sat_anchors, int *out_
     edits += apply_still_sr_disable_fix(dex, dlen);
     edits += apply_liveshot_nullpath_fix(dex, dlen);
     edits += apply_liveshot_oos_tag_hook(dex, dlen, out_smoother_hooked);
+    edits += apply_video_zoom_switch_patch(dex, dlen);
     return edits;
 }
 

@@ -330,6 +330,7 @@ int  apply_audio_source_hook(uint8_t *dex, size_t dlen, int *out_zm_hooked);
 int apply_dex_meth_rules(uint8_t *dex, size_t dlen);
 int apply_sat_uw_ldc_bypass(uint8_t *dex, size_t dlen);
 int apply_sat_ois_zoom_fix(uint8_t *dex, size_t dlen);
+int apply_video_zoom_switch_patch(uint8_t *dex, size_t dlen);
 int apply_still_sr_disable_fix(uint8_t *dex, size_t dlen);
 int apply_liveshot_nullpath_fix(uint8_t *dex, size_t dlen);
 int apply_liveshot_oos_tag_hook(uint8_t *dex, size_t dlen, int *out_hooked);
