@@ -11,7 +11,7 @@ while [ "$(getprop sys.boot_completed)" != "1" ]; do
 done
 sleep 3
 
-echo "=== Garnet Cam Tweaks v3.1.1 post-boot ($(date 2>/dev/null || true)) ===" >> "$LOG"
+echo "=== Garnet Cam Tweaks v3.1.2 post-boot ($(date 2>/dev/null || true)) ===" >> "$LOG"
 chmod 0755 "$PATCHER" 2>/dev/null || true
 
 RESETPROP="$(command -v resetprop 2>/dev/null || true)"
@@ -319,7 +319,7 @@ if [ -x "$GYROLOG" ] || [ -f "$GYROLOG" ]; then
   echo "[GYROLOG] started pid=$!" >> "$LOG"
 fi
 
-# 5. Launch Dual-LED Torch Root Daemon (0% CPU idle, 127.0.0.1:27419) & install QS Tile APK once
+# 5. Launch Dual-LED Torch Root Daemon (0% CPU idle, 127.0.0.1:27419)
 TORCHD="$MODDIR/bin/arm64/garnet_torchd"
 if [ -x "$TORCHD" ] || [ -f "$TORCHD" ]; then
   chmod 0755 "$TORCHD" 2>/dev/null || true
@@ -327,18 +327,29 @@ if [ -x "$TORCHD" ] || [ -f "$TORCHD" ]; then
   echo "[TORCHD] started pid=$!" >> "$LOG"
 fi
 
+# 5b. Add the system-mounted Garnet Torch tile once after module upgrade
 TORCH_APK="$MODDIR/app/GarnetTorchTile.apk"
+TORCH_TILE="com.garnet.torchtile/.TorchTileService"
 if [ -f "$TORCH_APK" ]; then
   TORCH_STAMP="$(file_stamp "$TORCH_APK")"
-  OLD_TORCH_STAMP="$(cat "$MODDIR/app/.installed_stamp" 2>/dev/null || true)"
-  if [ "$TORCH_STAMP" != "$OLD_TORCH_STAMP" ] || ! pm path com.garnet.torchtile >/dev/null 2>&1; then
-    APK_SZ="$(wc -c < "$TORCH_APK" 2>/dev/null || echo 0)"
-    if [ "$APK_SZ" -gt 0 ] && cat "$TORCH_APK" | pm install -r -S "$APK_SZ" >> "$LOG" 2>&1; then
-      printf '%s\n' "$TORCH_STAMP" > "$MODDIR/app/.installed_stamp"
-      echo "[TORCH_APK] installed com.garnet.torchtile ($APK_SZ B)" >> "$LOG"
-    else
-      echo "[ERR] failed to install GarnetTorchTile.apk" >> "$LOG"
-    fi
+  OLD_TORCH_STAMP="$(cat "$MODDIR/app/.tile_stamp" 2>/dev/null || true)"
+  if [ "$TORCH_STAMP" != "$OLD_TORCH_STAMP" ]; then
+    QS_TILES="$(settings get secure sysui_qs_tiles 2>/dev/null || true)"
+    case "$QS_TILES" in
+      *com.garnet.torchtile*)
+        printf '%s\n' "$TORCH_STAMP" > "$MODDIR/app/.tile_stamp"
+        echo "[TORCH_TILE] already present" >> "$LOG"
+        ;;
+      *)
+        if pm path com.garnet.torchtile >/dev/null 2>&1 && \
+           cmd statusbar add-tile "$TORCH_TILE" >> "$LOG" 2>&1; then
+          printf '%s\n' "$TORCH_STAMP" > "$MODDIR/app/.tile_stamp"
+          echo "[TORCH_TILE] added $TORCH_TILE" >> "$LOG"
+        else
+          echo "[ERR] failed to add $TORCH_TILE" >> "$LOG"
+        fi
+        ;;
+    esac
   fi
 fi
 

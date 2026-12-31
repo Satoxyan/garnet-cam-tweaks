@@ -29,9 +29,14 @@ rm -rf "$MODPATH/system" "$MODPATH/vendor" "$MODPATH/patched_vendor" "$MODPATH/s
 rm -f "$MODPATH/.defer_vendor" "$MODPATH/.defer_apk" 2>/dev/null || true
 mkdir -p "$MODPATH/apk"
 
+# Stage the torch tile as a system app so PackageManager scans it at boot
+# instead of relying on runtime pm install (blocked by HyperOS user restriction).
+mkdir -p "$MODPATH/system/app/GarnetTorchTile"
+cp -f "$MODPATH/app/GarnetTorchTile.apk" "$MODPATH/system/app/GarnetTorchTile/GarnetTorchTile.apk"
+
 LOG="$MODPATH/patch.log"
 : > "$LOG"
-echo "=== Garnet Cam Tweaks v3.1.1 install ($(date 2>/dev/null || true)) ===" >> "$LOG"
+echo "=== Garnet Cam Tweaks v3.1.2 install ($(date 2>/dev/null || true)) ===" >> "$LOG"
 echo "ROM: $(getprop ro.build.fingerprint)" >> "$LOG"
 
 file_stamp() {
@@ -172,6 +177,9 @@ fi
 
 ui_print "- Setting permissions..."
 set_perm_recursive "$MODPATH" 0 0 0755 0644
+if [ -d "$MODPATH/system/app/GarnetTorchTile" ]; then
+  set_perm_recursive "$MODPATH/system/app/GarnetTorchTile" 0 0 0755 0644 u:object_r:system_file:s0
+fi
 set_perm "$MODPATH/bin/arm64/garnet_patcher" 0 0 0755
 [ -f "$MODPATH/bin/arm64/garnet_gyrolog" ] && set_perm "$MODPATH/bin/arm64/garnet_gyrolog" 0 0 0755
 [ -f "$MODPATH/bin/arm64/garnet_torchd" ] && set_perm "$MODPATH/bin/arm64/garnet_torchd" 0 0 0755
