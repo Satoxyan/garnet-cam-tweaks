@@ -6,7 +6,6 @@ LOG="$MODDIR/patch.log"
 export PATH="/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:/product/bin:/system/bin:/vendor/bin:$PATH"
 
 # Wait for full Android boot before touching any camera props, HAL files, or APK.
-# Guarantees zero risk of early-boot bootloop across all ROMs & root managers.
 while [ "$(getprop sys.boot_completed)" != "1" ]; do
   sleep 2
 done
@@ -34,6 +33,7 @@ is_mounted() {
 }
 
 NEED_RESTART=0
+REBOOT_REQUIRED=0
 
 # 1. Dynamic camera privapp & aux props (preserve ROM entries, enforce <= 91 chars PROP_VALUE_MAX)
 ensure_cam_prop() {
@@ -71,76 +71,68 @@ ensure_cam_prop persist.vendor.camera.privapp.list "$PRIV_FALLBACK"
 ensure_cam_prop persist.camera.privapp.list        "$PRIV_FALLBACK"
 ensure_cam_prop vendor.camera.aux.packagelist      "$AUX_FALLBACK"
 
-# 2. Ensure vendor files are cleanly patched from current stock & bind-mount post-boot
-mkdir -p "$MODDIR/patched_vendor/etc/camera" "$MODDIR/patched_vendor/lib64/hw" "$MODDIR/patched_vendor/lib64/camera" 2>/dev/null || true
+# 2. Legacy upgrade: stage vendor files from clean stock into standard metamodule tree.
+if [ -f "$MODDIR/.defer_vendor" ]; then
+  echo "[DEFER] Staging vendor files from clean stock into system/vendor" >> "$LOG"
+  mkdir -p "$MODDIR/system/vendor/etc/camera" "$MODDIR/system/vendor/lib64/hw" "$MODDIR/system/vendor/lib64/camera" 2>/dev/null || true
 
-apply_vendor_file() {
-  local MODE="$1" KIND="$2" REL="$3"
-  local DST="/vendor/$REL"
-  local SRC="$MODDIR/patched_vendor/$REL"
-  local STAMP="${SRC}.src_stamp"
-  local CUR_STAMP OLD_STAMP CTX RC
-
-  [ -f "$DST" ] || return 0
-  if is_mounted "$DST"; then
-    return 0
-  fi
-
-  CUR_STAMP="$(file_stamp "$DST"):$PATCHER_STAMP"
-  OLD_STAMP="$(cat "$STAMP" 2>/dev/null || true)"
-
-  if [ ! -f "$SRC" ] || [ "$CUR_STAMP" != "$OLD_STAMP" ]; then
+  stage_vendor_file() {
+    local MODE="$1" KIND="$2" REL="$3"
+    local SRC="/vendor/$REL"
+    local DST="$MODDIR/system/vendor/$REL"
+    local TMP="${DST}.tmp" CTX RC
+    [ -f "$SRC" ] || return 0
     if [ "$MODE" = "camx" ]; then
-      "$PATCHER" patch-camx "$DST" "${SRC}.tmp" >> "$LOG" 2>&1
+      "$PATCHER" patch-camx "$SRC" "$TMP" >> "$LOG" 2>&1
     elif [ "$MODE" = "tuned" ]; then
-      "$PATCHER" patch-tuned "$KIND" "$DST" "${SRC}.tmp" >> "$LOG" 2>&1
+      "$PATCHER" patch-tuned "$KIND" "$SRC" "$TMP" >> "$LOG" 2>&1
     elif [ "$MODE" = "sensormod" ]; then
-      "$PATCHER" patch-sensormod "$KIND" "$DST" "${SRC}.tmp" >> "$LOG" 2>&1
+      "$PATCHER" patch-sensormod "$KIND" "$SRC" "$TMP" >> "$LOG" 2>&1
     elif [ "$MODE" = "mprof" ]; then
-      "$PATCHER" patch-media-profiles "$DST" "${SRC}.tmp" >> "$LOG" 2>&1
+      "$PATCHER" patch-media-profiles "$SRC" "$TMP" >> "$LOG" 2>&1
     else
-      "$PATCHER" patch-hal "$KIND" "$DST" "${SRC}.tmp" >> "$LOG" 2>&1
+      "$PATCHER" patch-hal "$KIND" "$SRC" "$TMP" >> "$LOG" 2>&1
     fi
     RC=$?
-    if [ "$RC" -eq 0 ] && [ -f "${SRC}.tmp" ]; then
-      mv -f "${SRC}.tmp" "$SRC"
-      printf '%s\n' "$CUR_STAMP" > "$STAMP"
+    if [ "$RC" -eq 0 ] && [ -f "$TMP" ]; then
+      mv -f "$TMP" "$DST"
+      chmod 0644 "$DST" 2>/dev/null || true
+      chown 0:0 "$DST" 2>/dev/null || true
+      CTX="$(get_ctx "$SRC")"
+      [ -n "$CTX" ] && chcon "$CTX" "$DST" 2>/dev/null || true
+      echo "[STAGE] $DST (ctx=${CTX:-default})" >> "$LOG"
     else
-      rm -f "${SRC}.tmp" "$SRC" "$STAMP"
-      return 0
+      rm -f "$TMP" "$DST"
     fi
-  fi
+  }
 
-  if [ -f "$SRC" ] && ! cmp -s "$SRC" "$DST"; then
-    chmod 0644 "$SRC" 2>/dev/null || true
-    chown 0:0 "$SRC" 2>/dev/null || true
-    CTX="$(get_ctx "$DST")"
-    [ -n "$CTX" ] && chcon "$CTX" "$SRC" 2>/dev/null || true
-    if mount -o bind "$SRC" "$DST" 2>/dev/null; then
-      echo "[MOUNT] $DST (ctx=${CTX:-default})" >> "$LOG"
-      NEED_RESTART=1
-    else
-      echo "[ERR] bind-mount failed for $DST" >> "$LOG"
-    fi
-  fi
-}
+  stage_vendor_file camx camx            etc/camera/camxoverridesettingsOfUltra.txt
+  stage_vendor_file camx camx            etc/camera/camxoverridesettings.txt
+  stage_vendor_file hal camera_qcom      lib64/hw/camera.qcom.so
+  stage_vendor_file hal chi_override     lib64/hw/com.qti.chi.override.so
+  stage_vendor_file hal mcreprocrt       lib64/com.qti.feature2.mcreprocrt.so
+  stage_vendor_file hal feature2_generic lib64/com.qti.feature2.generic.so
+  stage_vendor_file hal ov64b_drv        lib64/camera/com.qti.sensor.garnet_aac_ov64b40_wide_i.so
+  stage_vendor_file hal imx355_drv       lib64/camera/com.qti.sensor.garnet_ofilm_imx355_ultra_ii.so
+  stage_vendor_file hal imx355_drv       lib64/camera/com.qti.sensor.garnet_sunny_imx355_ultra_i.so
+  stage_vendor_file sensormod ov64b      lib64/camera/com.qti.sensormodule.garnet_aac_ov64b40_wide_i.bin
+  stage_vendor_file sensormod imx355     lib64/camera/com.qti.sensormodule.garnet_ofilm_imx355_ultra_ii.bin
+  stage_vendor_file sensormod imx355     lib64/camera/com.qti.sensormodule.garnet_sunny_imx355_ultra_i.bin
+  stage_vendor_file tuned wide           lib64/camera/com.qti.tuned.garnet_aac_ov64b40_wide_i.bin
+  stage_vendor_file tuned ultra          lib64/camera/com.qti.tuned.garnet_ofilm_imx355_ultra_global_ii.bin
+  stage_vendor_file mprof mprof          etc/media_profiles_parrot_v0.xml
+  stage_vendor_file mprof mprof          etc/media_profiles_V1_0.xml
 
-apply_vendor_file camx camx            etc/camera/camxoverridesettingsOfUltra.txt
-apply_vendor_file camx camx            etc/camera/camxoverridesettings.txt
-apply_vendor_file hal camera_qcom      lib64/hw/camera.qcom.so
-apply_vendor_file hal chi_override     lib64/hw/com.qti.chi.override.so
-apply_vendor_file hal mcreprocrt       lib64/com.qti.feature2.mcreprocrt.so
-apply_vendor_file hal feature2_generic lib64/com.qti.feature2.generic.so
-apply_vendor_file hal ov64b_drv        lib64/camera/com.qti.sensor.garnet_aac_ov64b40_wide_i.so
-apply_vendor_file hal imx355_drv       lib64/camera/com.qti.sensor.garnet_ofilm_imx355_ultra_ii.so
-apply_vendor_file hal imx355_drv       lib64/camera/com.qti.sensor.garnet_sunny_imx355_ultra_i.so
-apply_vendor_file sensormod ov64b      lib64/camera/com.qti.sensormodule.garnet_aac_ov64b40_wide_i.bin
-apply_vendor_file sensormod imx355     lib64/camera/com.qti.sensormodule.garnet_ofilm_imx355_ultra_ii.bin
-apply_vendor_file sensormod imx355     lib64/camera/com.qti.sensormodule.garnet_sunny_imx355_ultra_i.bin
-apply_vendor_file tuned wide           lib64/camera/com.qti.tuned.garnet_aac_ov64b40_wide_i.bin
-apply_vendor_file tuned ultra          lib64/camera/com.qti.tuned.garnet_ofilm_imx355_ultra_global_ii.bin
-apply_vendor_file mprof mprof          etc/media_profiles_parrot_v0.xml
-apply_vendor_file mprof mprof          etc/media_profiles_V1_0.xml
+  for d in "$MODDIR/system/vendor/etc" "$MODDIR/system/vendor/etc/camera"; do
+    [ -d "$d" ] && chcon u:object_r:vendor_configs_file:s0 "$d" 2>/dev/null || true
+  done
+  for d in "$MODDIR/system/vendor/lib64" "$MODDIR/system/vendor/lib64/hw" "$MODDIR/system/vendor/lib64/camera"; do
+    [ -d "$d" ] && chcon u:object_r:vendor_file:s0 "$d" 2>/dev/null || true
+  done
+
+  rm -f "$MODDIR/.defer_vendor"
+  REBOOT_REQUIRED=1
+fi
 
 if [ "$NEED_RESTART" = "1" ]; then
   echo "[RESTART] Restarting camera provider & cameraserver..." >> "$LOG"
@@ -152,15 +144,13 @@ if [ "$NEED_RESTART" = "1" ]; then
   sleep 4
 fi
 
-# 3. Universal post-boot MIUI / Leica Camera APK patch & safe bind-mount
+# 3. Camera APK: standard system partition tree, Hybrid Mount VFS for /data/app, or APK-only bind fallback.
 TRIES=0
 while ! pm path android >/dev/null 2>&1 && [ "$TRIES" -lt 10 ]; do
   sleep 1
   TRIES=$((TRIES + 1))
 done
 
-# AOSP custom ROMs (non-OOS16, non-HyperOS) hit qdgralloc NV21 <-> MIVI/cameraId 5 NV12 U/V swap;
-# keep native MIVI (ArcSoft SR zoom, HDR, Leica LUT) intact and fix U/V in VirtualCameraReprocessor.
 APK_PATCH_CMD="patch-apk"
 if [ ! -d /my_product ] && [ ! -d /mi_ext ] && [ ! -f /system_ext/lib64/libcsextimpl.so ] && \
    [ ! -d /system_ext/priv-app/MiuiSystemUI ] && [ ! -d /product/priv-app/MiuiSystemUI ] && \
@@ -169,49 +159,122 @@ if [ ! -d /my_product ] && [ ! -d /mi_ext ] && [ ! -f /system_ext/lib64/libcsext
 fi
 
 CAM_APK="$(pm path com.android.camera 2>/dev/null | head -n 1 | sed 's/^package://')"
-if [ -n "$CAM_APK" ] && [ -f "$CAM_APK" ] && ! is_mounted "$CAM_APK"; then
-  CAM_DIR="$(dirname "$CAM_APK")"
-  mkdir -p "$MODDIR/apk/empty_oat"
-  CUR_STAMP="$(file_stamp "$CAM_APK"):$APK_PATCH_CMD:$PATCHER_STAMP"
-  OLD_STAMP="$(cat "$MODDIR/apk/.src_stamp" 2>/dev/null || true)"
 
-  if [ ! -f "$MODDIR/apk/camera_patched.apk" ] || [ "$CUR_STAMP" != "$OLD_STAMP" ]; then
-    if "$PATCHER" "$APK_PATCH_CMD" "$CAM_APK" "$MODDIR/apk/camera_patched.apk.tmp" >> "$LOG" 2>&1 && [ -f "$MODDIR/apk/camera_patched.apk.tmp" ]; then
-      mv -f "$MODDIR/apk/camera_patched.apk.tmp" "$MODDIR/apk/camera_patched.apk"
-      printf '%s\n' "$CUR_STAMP" > "$MODDIR/apk/.src_stamp"
-    else
-      rm -f "$MODDIR/apk/camera_patched.apk.tmp" "$MODDIR/apk/camera_patched.apk" "$MODDIR/apk/.src_stamp"
-    fi
+HM=""
+for p in /data/adb/modules/hybrid_mount/hybrid-mount /data/adb/modules/hybrid-mount/hybrid-mount; do
+  if [ -x "$p" ]; then
+    HM="$p"
+    break
   fi
+done
 
-  if [ -f "$MODDIR/apk/camera_patched.apk" ]; then
-    chmod 0644 "$MODDIR/apk/camera_patched.apk"
-    chmod 0755 "$MODDIR/apk/empty_oat"
-    APK_CTX="$(get_ctx "$CAM_APK")"
-    if [ -n "$APK_CTX" ]; then
-      chcon "$APK_CTX" "$MODDIR/apk/camera_patched.apk" 2>/dev/null || true
+apk_stage_path() {
+  case "$1" in
+    /system/*)     printf '%s/system/%s\n' "$MODDIR" "${1#/system/}" ;;
+    /vendor/*)     printf '%s/system/vendor/%s\n' "$MODDIR" "${1#/vendor/}" ;;
+    /product/*)    printf '%s/system/product/%s\n' "$MODDIR" "${1#/product/}" ;;
+    /system_ext/*) printf '%s/system/system_ext/%s\n' "$MODDIR" "${1#/system_ext/}" ;;
+    /odm/*)        printf '%s/system/odm/%s\n' "$MODDIR" "${1#/odm/}" ;;
+  esac
+}
+
+stage_apk_file() {
+  local SRC="$1" DST="$2" TMP="${2}.tmp" CTX
+  mkdir -p "$(dirname "$DST")" 2>/dev/null || true
+  if "$PATCHER" "$APK_PATCH_CMD" "$SRC" "$TMP" >> "$LOG" 2>&1 && [ -f "$TMP" ]; then
+    mv -f "$TMP" "$DST"
+    chmod 0644 "$DST" 2>/dev/null || true
+    chown 0:0 "$DST" 2>/dev/null || true
+    CTX="$(get_ctx "$SRC")"
+    if [ -n "$CTX" ]; then
+      chcon "$CTX" "$DST" 2>/dev/null || true
     else
-      case "$CAM_APK" in
-        /data/*) chcon u:object_r:apk_data_file:s0 "$MODDIR/apk/camera_patched.apk" 2>/dev/null || true ;;
-        *)       chcon u:object_r:system_file:s0   "$MODDIR/apk/camera_patched.apk" 2>/dev/null || true ;;
+      case "$SRC" in
+        /data/*) chcon u:object_r:apk_data_file:s0 "$DST" 2>/dev/null || true ;;
+        *)       chcon u:object_r:system_file:s0   "$DST" 2>/dev/null || true ;;
       esac
     fi
-    if [ -d "$CAM_DIR/oat/arm64" ]; then
-      OAT_CTX="$(get_ctx "$CAM_DIR/oat/arm64")"
-      [ -n "$OAT_CTX" ] && chcon -R "$OAT_CTX" "$MODDIR/apk/empty_oat" 2>/dev/null || true
-      umount -l "$CAM_DIR/oat/arm64" 2>/dev/null || true
-      mount -o bind "$MODDIR/apk/empty_oat" "$CAM_DIR/oat/arm64" 2>/dev/null || true
-    fi
-    rm -f /data/dalvik-cache/arm64/*MiuiCamera* /data/dalvik-cache/arm64/*com.android.camera* 2>/dev/null || true
-    rm -rf /data/misc/profiles/cur/0/com.android.camera /data/misc/profiles/ref/com.android.camera 2>/dev/null || true
-    if mount -o bind "$MODDIR/apk/camera_patched.apk" "$CAM_APK" 2>/dev/null; then
-      echo "[MOUNT] $CAM_APK (ctx=${APK_CTX:-default})" >> "$LOG"
-      am force-stop com.android.camera 2>/dev/null || true
-    else
-      echo "[ERR] bind-mount failed for $CAM_APK" >> "$LOG"
-    fi
+    return 0
   fi
+  rm -f "$TMP" "$DST"
+  return 1
+}
+
+if [ -f "$MODDIR/.defer_apk" ] && [ -n "$CAM_APK" ] && [ -f "$CAM_APK" ]; then
+  APK_STAGE="$(apk_stage_path "$CAM_APK")"
+  if [ -n "$APK_STAGE" ] && stage_apk_file "$CAM_APK" "$APK_STAGE"; then
+    echo "[STAGE] $APK_STAGE" >> "$LOG"
+  fi
+  rm -f "$MODDIR/.defer_apk"
+  REBOOT_REQUIRED=1
 fi
+
+case "$CAM_APK" in
+  /data/*)
+    if [ -f "$CAM_APK" ]; then
+      CAM_DIR="$(dirname "$CAM_APK")"
+      mkdir -p "$MODDIR/apk"
+      CUR_STAMP="$(file_stamp "$CAM_APK"):$APK_PATCH_CMD:$PATCHER_STAMP"
+      OLD_STAMP="$(cat "$MODDIR/apk/.src_stamp" 2>/dev/null || true)"
+
+      if [ ! -f "$MODDIR/apk/camera_patched.apk" ] || [ "$CUR_STAMP" != "$OLD_STAMP" ]; then
+        if stage_apk_file "$CAM_APK" "$MODDIR/apk/camera_patched.apk"; then
+          printf '%s\n' "$CUR_STAMP" > "$MODDIR/apk/.src_stamp"
+        else
+          rm -f "$MODDIR/apk/.src_stamp"
+        fi
+      fi
+
+      if [ -f "$MODDIR/apk/camera_patched.apk" ]; then
+        APK_CTX="$(get_ctx "$CAM_APK")"
+        if [ -n "$APK_CTX" ]; then
+          chcon "$APK_CTX" "$MODDIR/apk/camera_patched.apk" 2>/dev/null || true
+        else
+          chcon u:object_r:apk_data_file:s0 "$MODDIR/apk/camera_patched.apk" 2>/dev/null || true
+        fi
+        VFS_OK=0
+        if [ -n "$HM" ]; then
+          if "$HM" vfs rule add "$CAM_APK" "$MODDIR/apk/camera_patched.apk" >> "$LOG" 2>&1; then
+            VFS_OK=1
+            echo "[VFS] $CAM_APK" >> "$LOG"
+            if [ -d "$CAM_DIR/oat/arm64" ]; then
+              if "$HM" vfs rule add --opaque "$CAM_DIR/oat/arm64" >> "$LOG" 2>&1; then
+                echo "[VFS] opaque $CAM_DIR/oat/arm64" >> "$LOG"
+              else
+                echo "[ERR] VFS opaque failed for $CAM_DIR/oat/arm64" >> "$LOG"
+              fi
+            fi
+          else
+            echo "[ERR] Hybrid Mount VFS rule add failed for $CAM_APK" >> "$LOG"
+          fi
+        fi
+
+        if [ "$VFS_OK" != "1" ]; then
+          echo "[FALLBACK] Hybrid Mount VFS unavailable; using post-boot APK/OAT bind fallback" >> "$LOG"
+          mkdir -p "$MODDIR/apk/empty_oat"
+          chmod 0755 "$MODDIR/apk/empty_oat"
+          if [ -d "$CAM_DIR/oat/arm64" ]; then
+            OAT_CTX="$(get_ctx "$CAM_DIR/oat/arm64")"
+            [ -n "$OAT_CTX" ] && chcon -R "$OAT_CTX" "$MODDIR/apk/empty_oat" 2>/dev/null || true
+            umount -l "$CAM_DIR/oat/arm64" 2>/dev/null || true
+            mount -o bind "$MODDIR/apk/empty_oat" "$CAM_DIR/oat/arm64" 2>/dev/null || true
+          fi
+          if is_mounted "$CAM_APK"; then
+            echo "[MOUNT] $CAM_APK already mounted" >> "$LOG"
+          elif mount -o bind "$MODDIR/apk/camera_patched.apk" "$CAM_APK" 2>/dev/null; then
+            echo "[MOUNT] $CAM_APK (fallback non-VFS)" >> "$LOG"
+          else
+            echo "[ERR] bind-mount failed for $CAM_APK" >> "$LOG"
+          fi
+        fi
+
+        rm -f /data/dalvik-cache/arm64/*MiuiCamera* /data/dalvik-cache/arm64/*com.android.camera* 2>/dev/null || true
+        rm -rf /data/misc/profiles/cur/0/com.android.camera /data/misc/profiles/ref/com.android.camera 2>/dev/null || true
+        am force-stop com.android.camera 2>/dev/null || true
+      fi
+    fi
+    ;;
+esac
 
 # 4. Launch Hardware Gyroflow 200Hz Sidecar Logger (0% CPU idle via inotify)
 GYROLOG="$MODDIR/bin/arm64/garnet_gyrolog"
@@ -242,6 +305,10 @@ if [ -f "$TORCH_APK" ]; then
       echo "[ERR] failed to install GarnetTorchTile.apk" >> "$LOG"
     fi
   fi
+fi
+
+if [ "$REBOOT_REQUIRED" = "1" ]; then
+  echo "[REBOOT] Patched files staged in standard module layout; reboot required to apply" >> "$LOG"
 fi
 
 # Trim patch.log if it grows beyond ~256 lines

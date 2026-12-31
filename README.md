@@ -2,7 +2,7 @@
 
 All-in-one Magisk / KernelSU / APatch camera module for **Poco X6 5G / Redmi Note 13 Pro 5G (`garnet`)**.
 
-This module unlocks **dozens of hidden flagship camera, video, photo, audio, and flashlight features** that are artificially locked or broken on `garnet` — all automatically applied at runtime with zero system overlay conflicts and no LSPosed required.
+This module unlocks **dozens of hidden flagship camera, video, photo, audio, and flashlight features** that are artificially locked or broken on `garnet` — all automatically applied at runtime with standard metamodule mounting (OverlayFS / MagicMount / VFS) and no LSPosed required.
 
 ## Compatibility
 - **Device:** `garnet` (Poco X6 5G / Redmi Note 13 Pro 5G)
@@ -73,6 +73,9 @@ This module unlocks **dozens of hidden flagship camera, video, photo, audio, and
 1. Download `garnet-cam-tweaks-v3.1.1.zip` from [Releases](https://github.com/vael01id/garnet-cam-tweaks/releases/latest).
 2. If you use **Klee Zoom Mod** (LSPosed / Vector), remove `com.android.camera` from its scope.
 3. Flash in Magisk / KernelSU / APatch and reboot.
+   - Patched vendor files are staged under standard `system/vendor/` and mounted by your metamodule backend (OverlayFS / MagicMount / VFS).
+   - Camera APK on a system partition is staged in the matching standard partition tree. A `/data/app` camera APK uses Hybrid Mount VFS when available; otherwise the APK/OAT paths fall back to post-boot bind mounts. Vendor files never use manual bind mounts.
+   - Upgrading from the old bind-mount build requires one extra reboot so vendor files can be re-staged from clean stock.
 4. *(Optional)* Add the **Garnet Torch** tile via Control Center → Edit tiles to access smooth `10–250 mA` flashlight brightness control.
 5. *(Optional)* Toggle 200Hz embedded Gyroflow logging live without rebooting: `setprop persist.garnet.gyrolog 0` (or `1`); also write `.gcsv` sidecars with `setprop persist.garnet.gyrolog.gcsv 1`.
 

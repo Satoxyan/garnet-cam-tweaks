@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Packages the lightweight zero-overlay anti-bootloop Magisk/KSU/APatch ZIP from module/.
-Enforces LF line endings on scripts/props, clean Unix permissions, and rejects any
-early-boot /vendor or /system overlay files.
+Packages the lightweight Magisk/KSU/APatch ZIP from module/.
+Enforces LF line endings on scripts/props, clean Unix permissions, and rejects
+non-standard root-level vendor/ overlays and system.prop files.
 """
 import argparse
 import os
@@ -26,9 +26,9 @@ def main():
             for fn in files:
                 full = os.path.join(root, fn)
                 rel = os.path.relpath(full, args.module_dir).replace("\\", "/")
-                # Safety guard: zero early-boot overlay files or static system.prop allowed
-                if rel.startswith(("system/", "vendor/")) or rel == "system.prop":
-                    raise RuntimeError(f"Refusing to package early-boot overlay/prop file: {rel}")
+                # Safety guard: standard system/ trees are allowed, root-level vendor/ is not
+                if rel.startswith("vendor/") or rel == "system.prop":
+                    raise RuntimeError(f"Refusing to package non-standard overlay/prop file: {rel}")
                 with open(full, "rb") as f:
                     data = f.read()
                 if rel.endswith(TEXT_EXTS) or fn in ("update-binary", "updater-script"):
